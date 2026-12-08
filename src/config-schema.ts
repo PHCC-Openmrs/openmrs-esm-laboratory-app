@@ -45,6 +45,13 @@ export const configSchema = {
     _description:
       'Enable reviewing lab results before final approval. When enabled, lab results will be submitted for review before being approved and finalized.',
   },
+  restrictToSessionLocation: {
+    _type: Type.Boolean,
+    _default: false,
+    _description:
+      "When true, the laboratory app only shows lab orders placed at the user's login location (the location of " +
+      "the order's encounter), so a lab can't pick up or work on another location's orders.",
+  },
 };
 
 export type Config = {
@@ -53,4 +60,5 @@ export type Config = {
   labTableColumns: Array<LabTableColumnName>;
   patientIdIdentifierTypeUuid: string;
   usePreferredPatientIdentifier: boolean;
+  restrictToSessionLocation: boolean;
 };
