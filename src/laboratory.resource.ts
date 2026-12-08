@@ -1,7 +1,15 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import dayjs from 'dayjs';
 import useSWR, { mutate } from 'swr';
-import { fhirBaseUrl, openmrsFetch, type Order, restBaseUrl, useAppContext, useConfig } from '@openmrs/esm-framework';
+import {
+  fhirBaseUrl,
+  openmrsFetch,
+  type Order,
+  restBaseUrl,
+  useAppContext,
+  useConfig,
+  useSession,
+} from '@openmrs/esm-framework';
 import type { DateFilterContext, FulfillerStatus } from './types';
 import { type Config } from './config-schema';
 
@@ -49,6 +57,9 @@ interface UseLabOrdersParams {
  * @param newOrdersOnly - Whether to return only new orders that haven't been picked (action=NEW, fulfillerStatus=null). Filtered client-side as the REST API doesn't support this query natively.
  * @param excludeCanceled - Whether to exclude canceled, discontinued and expired orders
  * @param includePatientId - Whether to include patient identifiers in the response
+ *
+ * When the restrictToSessionLocation config option is on, only orders placed at the user's login location are
+ * returned, and nothing is requested until that location is known.
  */
 export function useLabOrders(params: Partial<UseLabOrdersParams> = useLabOrdersDefaultParams) {
   const definedParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined));
@@ -60,10 +71,15 @@ export function useLabOrders(params: Partial<UseLabOrdersParams> = useLabOrdersD
     dateRange: [dayjs().startOf('day').toDate(), new Date()],
   };
 
-  const { laboratoryOrderTypeUuid } = useConfig();
+  const { laboratoryOrderTypeUuid, restrictToSessionLocation } = useConfig<Config>();
+  const { sessionLocation } = useSession();
+  const sessionLocationUuid = sessionLocation?.uuid;
+  // Until the login location is known the restricted view can't tell which orders belong to it, so it waits
+  // rather than briefly showing every location's orders.
+  const waitingForSessionLocation = restrictToSessionLocation && !sessionLocationUuid;
   const customRepresentation = `custom:(uuid,orderNumber,patient:(uuid,display,person:(uuid,display,age,birthdate,gender)${
     includePatientId ? ',identifiers' : ''
-  }),concept:(uuid,display),action,careSetting:(uuid,display,description,careSettingType,display),previousOrder,dateActivated,scheduledDate,dateStopped,autoExpireDate,encounter:(uuid,display),orderer:(uuid,display),orderReason,orderReasonNonCoded,orderType:(uuid,display,name,description,conceptClasses,parent),urgency,instructions,commentToFulfiller,display,fulfillerStatus,fulfillerComment,accessionNumber,specimenSource,laterality,clinicalHistory,frequency,numberOfRepeats)`;
+  }),concept:(uuid,display),action,careSetting:(uuid,display,description,careSettingType,display),previousOrder,dateActivated,scheduledDate,dateStopped,autoExpireDate,encounter:(uuid,display,location:(uuid)),orderer:(uuid,display),orderReason,orderReasonNonCoded,orderType:(uuid,display,name,description,conceptClasses,parent),urgency,instructions,commentToFulfiller,display,fulfillerStatus,fulfillerComment,accessionNumber,specimenSource,laterality,clinicalHistory,frequency,numberOfRepeats)`;
   let url = `${restBaseUrl}/order?orderTypes=${laboratoryOrderTypeUuid}&v=${customRepresentation}`;
   url = status ? url + `&fulfillerStatus=${status}` : url;
   url = excludeCanceled ? `${url}&excludeCanceledAndExpired=true&excludeDiscontinueOrders=true` : url;
@@ -79,14 +95,24 @@ export function useLabOrders(params: Partial<UseLabOrdersParams> = useLabOrdersD
 
   const { data, error, mutate, isLoading, isValidating } = useSWR<{
     data: { results: Array<Order> };
-  }>(`${url}`, fetchAllLabOrders);
+  }>(waitingForSessionLocation ? null : url, fetchAllLabOrders);
 
-  const filteredOrders = data?.data?.results?.filter(
-    (order) => !newOrdersOnly || (order?.action === 'NEW' && order?.fulfillerStatus === null),
+  // The order REST search has no location parameter, so the location is matched here. An order counts as placed
+  // where its encounter happened; an order whose encounter has no location can't be attributed and stays visible.
+  const filteredOrders = useMemo(
+    () =>
+      data?.data?.results?.filter(
+        (order) =>
+          (!newOrdersOnly || (order?.action === 'NEW' && order?.fulfillerStatus === null)) &&
+          (!restrictToSessionLocation ||
+            !order?.encounter?.location?.uuid ||
+            order.encounter.location.uuid === sessionLocationUuid),
+      ),
+    [data, newOrdersOnly, restrictToSessionLocation, sessionLocationUuid],
   );
   return {
     labOrders: filteredOrders ?? [],
-    isLoading,
+    isLoading: isLoading || waitingForSessionLocation,
     isError: error,
     mutate,
     isValidating,
